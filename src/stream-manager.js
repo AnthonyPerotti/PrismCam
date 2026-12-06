@@ -139,17 +139,7 @@ class StreamManager extends EventEmitter {
    * Inicia processo FFmpeg para captura contínua de frames RTSP -> MJPEG
    */
   _startCameraStream(camera, quality, streamKey) {
-    const protocol = this.cameraManager.getProtocol(camera.type);
-    let rtspUrl = protocol ? protocol.getRtspUrl(camera) : `rtsp://${camera.ip}:554/live/av0`;
-
-    // Datavideo: live/av0 é Main Stream (Full HD 1080p), live/av1 é Sub Stream (SD)
-    if (camera.type === 'datavideo') {
-      if (quality === 'sd') {
-        rtspUrl = rtspUrl.replace('/live/av0', '/live/av1');
-      } else {
-        rtspUrl = rtspUrl.replace('/live/av1', '/live/av0');
-      }
-    }
+    const rtspUrl = this.cameraManager.getStreamUrl(camera, quality);
 
     const fps = quality === 'hd' ? '20' : '15';
     const qscale = quality === 'hd' ? '3' : '4';
@@ -254,16 +244,7 @@ class StreamManager extends EventEmitter {
    */
   _captureSingleFrame(camera, quality = 'hd') {
     return new Promise((resolve) => {
-      const protocol = this.cameraManager.getProtocol(camera.type);
-      let rtspUrl = protocol ? protocol.getRtspUrl(camera) : `rtsp://${camera.ip}:554/live/av0`;
-
-      if (camera.type === 'datavideo') {
-        if (quality === 'sd') {
-          rtspUrl = rtspUrl.replace('/live/av0', '/live/av1');
-        } else {
-          rtspUrl = rtspUrl.replace('/live/av1', '/live/av0');
-        }
-      }
+      const rtspUrl = this.cameraManager.getStreamUrl(camera, quality);
 
       const args = [
         '-rtsp_transport', 'tcp',
@@ -284,13 +265,11 @@ class StreamManager extends EventEmitter {
         if (code === 0 && chunks.length > 0) {
           resolve(Buffer.concat(chunks));
         } else {
-          const fallbackProtocol = this.cameraManager.getProtocol('datavideo');
-          resolve(fallbackProtocol ? fallbackProtocol._generatePreviewSvg(camera) : Buffer.from(''));
+          resolve(this.cameraManager.getProtocol('datavideo')._generatePreviewSvg(camera, rtspUrl));
         }
       });
       proc.on('error', () => {
-        const fallbackProtocol = this.cameraManager.getProtocol('datavideo');
-        resolve(fallbackProtocol ? fallbackProtocol._generatePreviewSvg(camera) : Buffer.from(''));
+        resolve(this.cameraManager.getProtocol('datavideo')._generatePreviewSvg(camera, rtspUrl));
       });
     });
   }

@@ -543,7 +543,7 @@
   <div class="modal-overlay hidden" id="modal-add-camera">
     <div class="modal">
       <div class="modal-header">
-        <h3>Adicionar Câmera</h3>
+        <h3 id="modal-camera-title">Adicionar Câmera</h3>
         <button class="btn-close" onclick="closeAddCameraModal()">×</button>
       </div>
       <div class="modal-body">
@@ -567,11 +567,55 @@
         </div>
         <div class="form-group">
           <label for="cam-type">Tipo de Câmera</label>
-          <select id="cam-type" class="input">
+          <select id="cam-type" class="input" onchange="updateCameraTypeFields()">
             <option value="datavideo">Datavideo PTZ</option>
-            <option value="generic-onvif">Câmera IP Genérica (ONVIF)</option>
+            <option value="onvif">ONVIF (qualquer marca compatível)</option>
+            <option value="visca">VISCA over IP (PTZOptics, Sony, Lumens, etc.)</option>
           </select>
+          <small class="muted" id="cam-type-hint"></small>
         </div>
+
+        <div class="type-fields" data-type="visca">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="cam-visca-transport">Transporte VISCA</label>
+              <select id="cam-visca-transport" class="input" onchange="updateViscaPortPlaceholder()">
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+                <option value="sony">UDP padrão Sony (52381)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="cam-visca-port">Porta</label>
+              <input type="number" id="cam-visca-port" class="input" placeholder="5678" min="1" max="65535">
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="cam-visca-address">Endereço VISCA</label>
+            <input type="number" id="cam-visca-address" class="input" value="1" min="1" max="7">
+          </div>
+        </div>
+
+        <div class="type-fields" data-type="onvif">
+          <div class="form-group">
+            <label for="cam-onvif-port">Porta ONVIF (HTTP)</label>
+            <input type="number" id="cam-onvif-port" class="input" placeholder="80" min="1" max="65535">
+            <small class="muted">As URLs de vídeo são descobertas automaticamente pelo ONVIF.</small>
+          </div>
+        </div>
+
+        <details class="advanced-fields" id="cam-advanced">
+          <summary>Vídeo (RTSP) — opcional</summary>
+          <div class="form-group">
+            <label for="cam-rtsp-main">URL RTSP principal (HD)</label>
+            <input type="text" id="cam-rtsp-main" class="input" placeholder="rtsp://192.168.1.100:554/1">
+          </div>
+          <div class="form-group">
+            <label for="cam-rtsp-sub">URL RTSP secundária (SD / tracking)</label>
+            <input type="text" id="cam-rtsp-sub" class="input" placeholder="rtsp://192.168.1.100:554/2">
+          </div>
+          <small class="muted">Deixe em branco para usar o padrão do protocolo. Usuário e senha são adicionados automaticamente.</small>
+        </details>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" onclick="closeAddCameraModal()">Cancelar</button>

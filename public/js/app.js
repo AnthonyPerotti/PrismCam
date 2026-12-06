@@ -138,13 +138,13 @@ function renderCameraGrid() {
 
     const statusClass = cam.status === 'conectado' ? 'online' : (cam.status === 'erro' ? 'error' : 'offline');
     const statusLabel = cam.status === 'conectado' ? 'Online' : (cam.status === 'erro' ? 'Erro' : 'Desconectado');
-    const isDatavideo = cam.type === 'datavideo';
+    const typeInfo = cameraTypeInfo(cam.type);
 
     card.innerHTML = `
       <div class="card-header">
         <div class="cam-info">
-          <span class="cam-type-badge ${isDatavideo ? 'datavideo' : 'onvif'}">
-            ${isDatavideo ? 'Datavideo' : 'ONVIF IP'}
+          <span class="cam-type-badge ${typeInfo.badge}">
+            ${typeInfo.label}
           </span>
           <h3 class="cam-name">${escapeHtml(cam.name)}</h3>
           <span class="cam-ip">${escapeHtml(cam.ip)}</span>
@@ -175,6 +175,11 @@ function renderCameraGrid() {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
             <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
+          </svg>
+        </button>
+        <button class="btn btn-sm btn-secondary" onclick="openEditCameraModal(event, '${cam.id}')" title="Editar Câmera">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>
           </svg>
         </button>
         <button class="btn btn-sm btn-danger" onclick="openDeleteCameraModal(event, '${cam.id}')" title="Remover Câmera">
@@ -247,56 +252,153 @@ function onCameraSelectionChange() {
 // ============================================================
 // MODAL: ADICIONAR CÂMERA
 // ============================================================
-function openAddCameraModal(prefillIp = '', prefillType = 'datavideo') {
+const CAMERA_TYPES = {
+  datavideo: { label: 'Datavideo', badge: 'datavideo', hint: 'Controle pela API web da Datavideo (porta 80).' },
+  onvif: { label: 'ONVIF', badge: 'onvif', hint: 'Funciona com a maioria das câmeras IP. Ative o ONVIF na câmera e use um usuário com permissão de PTZ.' },
+  visca: { label: 'VISCA', badge: 'visca', hint: 'Portas comuns: TCP 5678 (PTZOptics), UDP 1259, UDP Sony 52381. Datavideo usa TCP 1259.' }
+};
+const VISCA_DEFAULT_PORTS = { tcp: 5678, udp: 1259, sony: 52381 };
+
+function cameraTypeInfo(type) {
+  return CAMERA_TYPES[type === 'generic-onvif' ? 'onvif' : type] || CAMERA_TYPES.datavideo;
+}
+
+let editingCameraId = null;
+
+function setField(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.value = value === undefined || value === null ? '' : value;
+}
+
+function getField(id) {
+  return document.getElementById(id)?.value.trim() || '';
+}
+
+function updateCameraTypeFields() {
+  const type = getField('cam-type') || 'datavideo';
+  document.querySelectorAll('#modal-add-camera .type-fields').forEach(el => {
+    el.style.display = el.dataset.type === type ? '' : 'none';
+  });
+  const hint = document.getElementById('cam-type-hint');
+  if (hint) hint.textContent = cameraTypeInfo(type).hint;
+  updateViscaPortPlaceholder();
+}
+
+function updateViscaPortPlaceholder() {
+  const port = document.getElementById('cam-visca-port');
+  if (port) port.placeholder = VISCA_DEFAULT_PORTS[getField('cam-visca-transport') || 'tcp'];
+}
+
+function openAddCameraModal(prefillIp = '', prefillType = 'datavideo', prefillViscaPort = null) {
   const modal = document.getElementById('modal-add-camera');
   if (!modal) return;
+  editingCameraId = null;
 
-  const ipInput = document.getElementById('cam-ip');
-  const nameInput = document.getElementById('cam-name');
-  const typeSelect = document.getElementById('cam-type');
-
-  if (ipInput) ipInput.value = prefillIp;
-  if (nameInput) nameInput.value = prefillIp ? `Datavideo ${prefillIp}` : '';
-  if (typeSelect) typeSelect.value = prefillType;
+  const type = prefillType === 'generic-onvif' ? 'onvif' : prefillType;
+  setField('cam-ip', prefillIp);
+  setField('cam-name', prefillIp ? `${cameraTypeInfo(type).label} ${prefillIp}` : '');
+  setField('cam-user', 'admin');
+  setField('cam-pass', 'admin');
+  setField('cam-type', type);
+  setField('cam-visca-transport', 'tcp');
+  setField('cam-visca-port', prefillViscaPort || '');
+  setField('cam-visca-address', 1);
+  setField('cam-onvif-port', '');
+  setField('cam-rtsp-main', '');
+  setField('cam-rtsp-sub', '');
+  document.getElementById('cam-advanced')?.removeAttribute('open');
+  document.getElementById('modal-camera-title').textContent = 'Adicionar Câmera';
+  document.getElementById('btn-save-camera').textContent = 'Adicionar';
+  updateCameraTypeFields();
 
   modal.classList.remove('hidden');
-  if (ipInput) ipInput.focus();
+  document.getElementById('cam-ip')?.focus();
+}
+
+function openEditCameraModal(event, id) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+  const cam = state.cameras.find(c => c.id === id);
+  if (!cam) return;
+  openAddCameraModal(cam.ip, cam.type);
+  editingCameraId = id;
+
+  setField('cam-name', cam.name);
+  setField('cam-user', cam.username);
+  setField('cam-pass', ''); // em branco = mantém a senha atual
+  document.getElementById('cam-pass').placeholder = 'Deixe em branco para manter';
+  setField('cam-visca-transport', cam.viscaTransport || 'tcp');
+  setField('cam-visca-port', cam.viscaPort);
+  setField('cam-visca-address', cam.viscaAddress || 1);
+  setField('cam-onvif-port', cam.onvifPort);
+  setField('cam-rtsp-main', cam.type === 'onvif' || cam.type === 'generic-onvif' ? '' : cam.rtspMain);
+  setField('cam-rtsp-sub', cam.type === 'onvif' || cam.type === 'generic-onvif' ? '' : cam.rtspSub);
+  if (cam.rtspMain && cam.type === 'visca') document.getElementById('cam-advanced')?.setAttribute('open', '');
+  document.getElementById('modal-camera-title').textContent = 'Editar Câmera';
+  document.getElementById('btn-save-camera').textContent = 'Salvar';
+  updateCameraTypeFields();
 }
 
 function closeAddCameraModal() {
   const modal = document.getElementById('modal-add-camera');
   if (modal) modal.classList.add('hidden');
+  const pass = document.getElementById('cam-pass');
+  if (pass) pass.placeholder = '';
+  editingCameraId = null;
 }
 
 async function addCamera() {
-  const name = document.getElementById('cam-name')?.value.trim();
-  const ip = document.getElementById('cam-ip')?.value.trim();
-  const username = document.getElementById('cam-user')?.value.trim() || 'admin';
-  const password = document.getElementById('cam-pass')?.value.trim() || 'admin';
-  const type = document.getElementById('cam-type')?.value || 'datavideo';
+  const ip = getField('cam-ip');
+  const type = getField('cam-type') || 'datavideo';
+  const body = {
+    ip,
+    name: getField('cam-name'),
+    username: getField('cam-user') || 'admin',
+    password: getField('cam-pass'),
+    type,
+    rtspMain: getField('cam-rtsp-main'),
+    rtspSub: getField('cam-rtsp-sub')
+  };
+  if (type === 'visca') {
+    body.viscaTransport = getField('cam-visca-transport') || 'tcp';
+    body.viscaPort = parseInt(getField('cam-visca-port'), 10) || '';
+    body.viscaAddress = parseInt(getField('cam-visca-address'), 10) || 1;
+  } else if (type === 'onvif') {
+    body.onvifPort = parseInt(getField('cam-onvif-port'), 10) || '';
+    // No ONVIF as URLs de vídeo vêm da câmera; os campos só valem se preenchidos
+  }
+  if (!editingCameraId && !body.password) body.password = 'admin';
 
   if (!ip) {
     showToast('Informe o endereço IP da câmera', 'error');
     return;
   }
 
+  const editing = editingCameraId;
   const btn = document.getElementById('btn-save-camera');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Adicionando...';
+    btn.textContent = editing ? 'Salvando...' : 'Conectando...';
   }
 
   try {
-    const res = await fetch('/api/cameras', {
-      method: 'POST',
+    const res = await fetch(editing ? `/api/cameras/${editing}` : '/api/cameras', {
+      method: editing ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ip, name, username, password, type })
+      body: JSON.stringify(body)
     });
 
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Erro ao adicionar câmera');
+    if (!res.ok) throw new Error(data.error || 'Erro ao salvar câmera');
 
-    showToast(`Câmera "${data.camera.name}" adicionada com sucesso!`, 'success');
+    const test = data.camera.test;
+    if (test && !test.connected) {
+      showToast(`Câmera salva, mas a conexão falhou: ${test.message}`, 'warning');
+    } else {
+      showToast(`Câmera "${data.camera.name}" ${editing ? 'atualizada' : 'adicionada'}${test ? ` — ${test.message}` : ''}`, 'success');
+    }
     closeAddCameraModal();
     await fetchCameras();
     selectAndControl(data.camera.id);
@@ -305,7 +407,7 @@ async function addCamera() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = 'Adicionar';
+      btn.textContent = editingCameraId ? 'Salvar' : 'Adicionar';
     }
   }
 }
@@ -849,13 +951,13 @@ function renderScanResults(found) {
       ${found.map(item => `
         <div class="scan-item">
           <div class="scan-item-info">
-            <span class="scan-item-badge ${item.isDatavideo ? 'datavideo' : 'generic'}">
-              ${item.isDatavideo ? 'Datavideo' : 'Câmera IP'}
+            <span class="scan-item-badge ${cameraTypeInfo(item.type).badge}">
+              ${cameraTypeInfo(item.type).label}
             </span>
             <strong>${escapeHtml(item.ip)}</strong>
             <span class="scan-item-details">${item.vendor || item.model || 'Portas: ' + (item.openPorts ? item.openPorts.join(', ') : '80')}</span>
           </div>
-          <button class="btn btn-sm btn-primary" onclick="openAddCameraModal('${item.ip}', '${item.isDatavideo ? 'datavideo' : 'generic-onvif'}')">
+          <button class="btn btn-sm btn-primary" onclick="openAddCameraModal('${item.ip}', '${item.type || 'onvif'}', ${parseInt(item.viscaPort, 10) || 'null'})">
             Adicionar à Lista
           </button>
         </div>
@@ -947,18 +1049,34 @@ function updateObsPanel() {
   `).join('');
 
   if (viscaContainer) {
-    viscaContainer.innerHTML = state.cameras.map(cam => `
+    viscaContainer.innerHTML = state.cameras.map(cam => {
+      // Datavideo aceita VISCA TCP na 1259; câmeras VISCA usam o que foi configurado; ONVIF usa o próprio ONVIF
+      let proto;
+      let port;
+      if (cam.type === 'visca') {
+        const t = cam.viscaTransport || 'tcp';
+        proto = t === 'tcp' ? 'VISCA / TCP' : t === 'sony' ? 'VISCA over IP (Sony)' : 'VISCA / UDP';
+        port = cam.viscaPort || VISCA_DEFAULT_PORTS[t];
+      } else if (cam.type === 'onvif' || cam.type === 'generic-onvif') {
+        proto = 'ONVIF';
+        port = cam.onvifPort || 80;
+      } else {
+        proto = 'VISCA / TCP';
+        port = 1259;
+      }
+      return `
       <div style="background:var(--bg-tertiary); padding:10px 14px; border-radius:var(--radius-sm); margin-bottom:8px; border:var(--border-subtle);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
           <strong>${escapeHtml(cam.name)}</strong>
-          <span class="cam-type-badge datavideo">VISCA / TCP</span>
+          <span class="cam-type-badge ${cameraTypeInfo(cam.type).badge}">${proto}</span>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:0.85rem;">
           <div><span class="muted">IP da Câmera:</span> <code style="color:var(--accent-cyan); font-weight:700;">${escapeHtml(cam.ip)}</code></div>
-          <div><span class="muted">Porta VISCA:</span> <code style="color:var(--accent-magenta); font-weight:700;">1259</code></div>
+          <div><span class="muted">Porta:</span> <code style="color:var(--accent-magenta); font-weight:700;">${port}</code></div>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 }
 

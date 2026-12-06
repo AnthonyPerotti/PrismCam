@@ -19,7 +19,7 @@
 
 ## Sobre o Projeto
 
-O **PrismCam** é uma aplicação para operadores de transmissão e produção ao vivo com câmeras PTZ conectadas em rede (com foco em Datavideo e expansível para ONVIF e outros protocolos).
+O **PrismCam** é uma aplicação para operadores de transmissão e produção ao vivo com câmeras PTZ conectadas em rede : Datavideo, qualquer câmera **ONVIF** e câmeras **VISCA over IP** (PTZOptics, Sony, Lumens, Marshall, AVer e similares).
 
 Principais objetivos:
 1. **Identificar câmeras:** Varredura automática na sub-rede local ou cadastro manual por IP.
@@ -32,7 +32,12 @@ Principais objetivos:
 ## Funcionalidades
 
 - **Varredura de Rede:** Descobre câmeras IP conectadas à rede local automaticamente.
-- **Cadastro Manual:** Adiciona câmeras com IP estático, porta e credenciais personalizadas.
+- **Cadastro Manual:** Adiciona câmeras com IP estático, porta e credenciais personalizadas. Câmeras cadastradas podem ser editadas a qualquer momento.
+- **Três protocolos:**
+  - **Datavideo:** CGI/AJAX nativo da linha Datavideo.
+  - **ONVIF:** descobre sozinho os perfis e as URLs RTSP da câmera; PTZ contínuo, zoom, foco, home e presets. Autenticação WS-Security (corrigindo a diferença de relógio da câmera) com fallback para HTTP Digest.
+  - **VISCA over IP:** TCP (porta 5678 padrão, 1259 na Datavideo), UDP puro (1259) ou UDP Sony com cabeçalho (52381). Endereço VISCA configurável (1–7).
+- **URLs RTSP personalizadas:** Em "Avançado" no cadastro, para câmeras com caminhos de stream fora do padrão.
 - **Vídeo ao Vivo (Navegador):** Conversão contínua RTSP para MJPEG com baixa latência, permitindo guiar movimentos em tempo real.
 - **Seletor de Qualidade HD / SD:**
   - **HD:** Stream principal 1080p (`/live/av0`), com nitidez máxima para enquadramento e transmissão.
@@ -60,7 +65,7 @@ Principais objetivos:
 
 - **Backend:** Node.js, Express, FFmpeg (via `@ffmpeg-installer/ffmpeg`), HTTP Proxy.
 - **Frontend:** HTML5, CSS moderno (Dark Theme com design glassmorphic) e Vanilla JavaScript modular.
-- **Protocolos:** Datavideo CGI/AJAX, VISCA over TCP, RTSP e MJPEG multipart streaming.
+- **Protocolos:** Datavideo CGI/AJAX, ONVIF (SOAP 1.2), VISCA over IP (TCP/UDP), RTSP e MJPEG multipart streaming.
 
 ---
 
@@ -183,7 +188,8 @@ O PrismCam possui uma API local para integração com scripts, Stream Deck ou au
 | Método | Rota | Descrição | Parâmetros |
 |---|---|---|---|
 | `GET` | `/api/cameras` | Lista as câmeras cadastradas | - |
-| `POST` | `/api/cameras` | Cadastra câmera | `{ "ip": "172.16.1.170", "name": "Datavideo", "type": "datavideo" }` |
+| `POST` | `/api/cameras` | Cadastra câmera | `{ "ip": "172.16.1.170", "name": "Palco", "type": "datavideo" \| "onvif" \| "visca" }` — opcionais: `viscaTransport` (`tcp`/`udp`/`sony`), `viscaPort`, `viscaAddress`, `onvifPort`, `rtspMain`, `rtspSub` |
+| `PUT` | `/api/cameras/:id` | Edita câmera (senha vazia mantém a atual) | Mesmos campos do cadastro |
 | `DELETE` | `/api/cameras/:id` | Remove câmera | - |
 | `POST` | `/api/cameras/:id/test` | Testa conexão e autenticação | - |
 | `POST` | `/api/ptz/:id/move` | Move a câmera | `{ "direction": "up", "panSpeed": 12, "tiltSpeed": 10 }` |
@@ -265,7 +271,8 @@ PrismCam/
     │   └── tracker.js       # Segue o alvo e envia comandos PTZ
     └── protocols/           # Drivers de câmeras
         ├── datavideo.js     # Driver para linha Datavideo (CGI/AJAX/PTZ)
-        └── generic-onvif.js # Driver base para câmeras ONVIF
+        ├── onvif.js         # Driver ONVIF (perfis, RTSP, PTZ, presets, foco)
+        └── visca.js         # Driver VISCA over IP (TCP, UDP e UDP Sony)
 ```
 
 ---

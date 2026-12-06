@@ -1,14 +1,32 @@
 const { DatavideoProtocol } = require('./protocols/datavideo');
-const { GenericONVIFProtocol } = require('./protocols/generic-onvif');
+const { OnvifProtocol } = require('./protocols/onvif');
+const { ViscaProtocol } = require('./protocols/visca');
 const fs = require('fs');
 const { CONFIG_PATH } = require('./paths');
+
+/** Campos opcionais de conexão que o usuário pode definir por câmera. */
+const OPTIONAL_FIELDS = ['viscaTransport', 'viscaPort', 'viscaAddress', 'onvifPort', 'onvifPath', 'rtspMain', 'rtspSub'];
+
+function pickOptions(source) {
+  const out = {};
+  for (const k of OPTIONAL_FIELDS) {
+    if (source[k] === undefined) continue;
+    const v = typeof source[k] === 'string' ? source[k].trim() : source[k];
+    out[k] = v === '' ? undefined : v;
+  }
+  return out;
+}
 
 class CameraManager {
   constructor() {
     this.cameras = new Map();
+    const onvif = new OnvifProtocol();
     this.protocols = {
       datavideo: new DatavideoProtocol(),
-      'generic-onvif': new GenericONVIFProtocol()
+      onvif,
+      // Nome antigo, mantido para câmeras cadastradas em versões anteriores
+      'generic-onvif': onvif,
+      visca: new ViscaProtocol()
     };
     this.loadConfig();
   }
@@ -19,6 +37,7 @@ class CameraManager {
         const data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
         if (data.cameras) {
           for (const cam of data.cameras) {
+            if (cam.type === 'generic-onvif') cam.type = 'onvif';
             this.cameras.set(cam.id, cam);
           }
         }
@@ -47,18 +66,39 @@ class CameraManager {
     return this.protocols[type] || this.protocols['datavideo'];
   }
 
+  /** Câmera sem a senha, para mandar à interface. */
+  _public(cam) {
+    return { ...cam, password: '***' };
+  }
+
   getAll() {
-    return Array.from(this.cameras.values()).map(cam => ({
-      ...cam,
-      password: '***' // Não expor senha na listagem
-    }));
+    return Array.from(this.cameras.values()).map((cam) => this._public(cam));
   }
 
   get(id) {
     return this.cameras.get(id);
   }
 
-  async add({ ip, name, username, password, type }) {
+  /**
+   * URL RTSP final de uma câmera: a URL definida pelo usuário (ou descoberta via ONVIF)
+   * tem prioridade sobre o padrão do protocolo. Usuário e senha são inseridos se faltarem.
+   */
+  getStreamUrl(camera, quality = 'hd') {
+    const custom = quality === 'sd' ? camera.rtspSub || camera.rtspMain : camera.rtspMain;
+    const url = custom || this.getProtocol(camera.type).getRtspUrl(camera, quality);
+    try {
+      const u = new URL(url);
+      if (!u.username && camera.username) {
+        u.username = camera.username;
+        u.password = camera.password || '';
+      }
+      return u.toString();
+    } catch (e) {
+      return url;
+    }
+  }
+
+  async add({ ip, name, username, password, type, ...rest }) {
     const id = this.generateId();
     const camera = {
       id,
@@ -66,7 +106,8 @@ class CameraManager {
       name,
       username,
       password,
-      type: type || 'datavideo',
+      type: type === 'generic-onvif' ? 'onvif' : type || 'datavideo',
+      ...pickOptions(rest),
       status: 'desconectado',
       addedAt: new Date().toISOString()
     };
@@ -74,17 +115,39 @@ class CameraManager {
     this.cameras.set(id, camera);
     this.saveConfig();
 
-    // Testa conexão ao adicionar
+    // Testa conexão ao adicionar (no ONVIF isso também descobre as URLs de vídeo)
+    let test = null;
     try {
-      await this.testConnection(id);
+      test = await this.testConnection(id);
     } catch (err) {
       camera.status = 'erro';
+      test = { connected: false, message: err.message };
     }
 
-    return {
-      ...camera,
-      password: '***'
-    };
+    return { ...this._public(camera), test };
+  }
+
+  /** Edita nome, credenciais e opções de conexão de uma câmera. */
+  async update(id, changes) {
+    const camera = this.cameras.get(id);
+    if (!camera) throw new Error('Câmera não encontrada');
+    for (const k of ['ip', 'name', 'username', 'type']) {
+      if (typeof changes[k] === 'string' && changes[k].trim()) camera[k] = changes[k].trim();
+    }
+    // Senha só muda se vier preenchida (a interface recebe "***")
+    if (typeof changes.password === 'string' && changes.password && changes.password !== '***') {
+      camera.password = changes.password;
+    }
+    Object.assign(camera, pickOptions(changes));
+    for (const k of OPTIONAL_FIELDS) if (camera[k] === undefined) delete camera[k];
+    this.saveConfig();
+    let test = null;
+    try {
+      test = await this.testConnection(id);
+    } catch (err) {
+      test = { connected: false, message: err.message };
+    }
+    return { ...this._public(camera), test };
   }
 
   remove(id) {
@@ -93,6 +156,16 @@ class CameraManager {
       this.saveConfig();
     }
     return success;
+  }
+
+  /** Aplica dados que o protocolo descobriu (URLs de vídeo, presets ONVIF) e salva. */
+  _applyUpdates(camera, result) {
+    if (result && result.updates && Object.keys(result.updates).length) {
+      Object.assign(camera, result.updates);
+      this.saveConfig();
+    }
+    if (result) delete result.updates;
+    return result;
   }
 
   async testConnection(id) {
@@ -105,6 +178,7 @@ class CameraManager {
     try {
       const result = await protocol.testConnection(camera);
       camera.status = result.connected ? 'conectado' : 'erro';
+      this._applyUpdates(camera, result);
       this.saveConfig();
       return { connected: result.connected, message: result.message };
     } catch (err) {
@@ -114,53 +188,39 @@ class CameraManager {
     }
   }
 
-  async ptzMove(id, direction, panSpeed = 12, tiltSpeed = 10) {
+  async _run(id, method, ...args) {
     const camera = this.cameras.get(id);
     if (!camera) throw new Error('Câmera não encontrada');
     const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzMove(camera, direction, panSpeed, tiltSpeed);
+    return this._applyUpdates(camera, await protocol[method](camera, ...args));
   }
 
-  async ptzStop(id) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzStop(camera);
+  ptzMove(id, direction, panSpeed = 12, tiltSpeed = 10) {
+    return this._run(id, 'ptzMove', direction, panSpeed, tiltSpeed);
   }
 
-  async ptzZoom(id, action, speed = 4) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzZoom(camera, action, speed);
+  ptzStop(id) {
+    return this._run(id, 'ptzStop');
   }
 
-  async ptzFocus(id, action, speed = 4) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzFocus(camera, action, speed);
+  ptzZoom(id, action, speed = 4) {
+    return this._run(id, 'ptzZoom', action, speed);
   }
 
-  async ptzHome(id) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzHome(camera);
+  ptzFocus(id, action, speed = 4) {
+    return this._run(id, 'ptzFocus', action, speed);
   }
 
-  async ptzSetPreset(id, preset) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzSetPreset(camera, preset);
+  ptzHome(id) {
+    return this._run(id, 'ptzHome');
   }
 
-  async ptzGotoPreset(id, preset) {
-    const camera = this.cameras.get(id);
-    if (!camera) throw new Error('Câmera não encontrada');
-    const protocol = this.getProtocol(camera.type);
-    return await protocol.ptzGotoPreset(camera, preset);
+  ptzSetPreset(id, preset) {
+    return this._run(id, 'ptzSetPreset', preset);
+  }
+
+  ptzGotoPreset(id, preset) {
+    return this._run(id, 'ptzGotoPreset', preset);
   }
 
   async getSnapshot(id) {
@@ -171,4 +231,4 @@ class CameraManager {
   }
 }
 
-module.exports = { CameraManager };
+module.exports = { CameraManager, OPTIONAL_FIELDS };

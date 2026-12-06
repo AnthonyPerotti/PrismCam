@@ -123,17 +123,28 @@ app.get('/api/cameras', (req, res) => {
 // Adicionar câmera manualmente
 app.post('/api/cameras', async (req, res) => {
   try {
-    const { ip, name, username, password, type } = req.body;
+    const { ip, name, username, password, type, ...options } = req.body;
     if (!ip) {
       return res.status(400).json({ error: 'IP é obrigatório' });
     }
     const camera = await cameraManager.add({
+      ...options,
       ip,
       name: name || `Câmera ${ip}`,
       username: username || 'admin',
       password: password || 'admin',
       type: type || 'datavideo'
     });
+    res.json({ camera });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Editar câmera (nome, IP, credenciais, protocolo e opções de conexão)
+app.put('/api/cameras/:id', async (req, res) => {
+  try {
+    const camera = await cameraManager.update(req.params.id, req.body || {});
     res.json({ camera });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -328,9 +339,9 @@ app.get('/api/cameras/:id/stream-info', (req, res) => {
   if (!camera) {
     return res.status(404).json({ error: 'Câmera não encontrada' });
   }
-  const protocol = cameraManager.getProtocol(camera.type);
   res.json({
-    rtsp: protocol.getRtspUrl(camera),
+    rtsp: cameraManager.getStreamUrl(camera, 'hd'),
+    rtspSub: cameraManager.getStreamUrl(camera, 'sd'),
     obsBrowser: `http://localhost:${PORT}/obs/camera/${req.params.id}`,
     mjpeg: `http://localhost:${PORT}/api/cameras/${req.params.id}/mjpeg?quality=hd`,
     mjpegSd: `http://localhost:${PORT}/api/cameras/${req.params.id}/mjpeg?quality=sd`,

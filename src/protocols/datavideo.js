@@ -502,10 +502,9 @@ class DatavideoProtocol {
    * Gera um banner SVG informativo como fallback de preview
    * Usa apenas entidades XML válidas (sem &bull; que é HTML-only)
    */
-  _generatePreviewSvg(camera) {
-    const user = camera.username || 'admin';
-    const pass = camera.password || 'admin';
-    const rtsp = `rtsp://${user}:${pass}@${camera.ip}:554/live/av0`;
+  _generatePreviewSvg(camera, rtspUrl) {
+    const rtsp = rtspUrl || this.getRtspUrl(camera, 'hd');
+    const typeLabel = { onvif: 'ONVIF', 'generic-onvif': 'ONVIF', visca: 'VISCA' }[camera.type] || 'DATAVIDEO PTZ';
     // Escapa caracteres especiais para XML
     const safeName = String(camera.name || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const safeIp = String(camera.ip || '').replace(/&/g, '&amp;');
@@ -535,7 +534,7 @@ class DatavideoProtocol {
   <line x1="260" y1="170" x2="275" y2="170" stroke="#00d4ff" stroke-width="2"/>
   <line x1="365" y1="170" x2="380" y2="170" stroke="#00d4ff" stroke-width="2"/>
   <circle cx="40" cy="35" r="6" fill="#10b981"/>
-  <text x="54" y="40" fill="#10b981" font-family="Inter, sans-serif" font-size="12" font-weight="700" letter-spacing="1">CONECTADO &#x2022; DATAVIDEO PTZ</text>
+  <text x="54" y="40" fill="#10b981" font-family="Inter, sans-serif" font-size="12" font-weight="700" letter-spacing="1">SEM VIDEO &#x2022; ${typeLabel}</text>
   <text x="320" y="245" fill="#ffffff" font-family="Inter, sans-serif" font-size="18" font-weight="700" text-anchor="middle">${safeName}</text>
   <text x="320" y="268" fill="#8b8fa6" font-family="monospace" font-size="12" text-anchor="middle">IP: ${safeIp} &#x2022; Use OBS/RTSP para video ao vivo</text>
   <rect x="70" y="295" width="500" height="34" rx="6" fill="#121826" stroke="#252f44" stroke-width="1"/>
@@ -548,11 +547,11 @@ class DatavideoProtocol {
   /**
    * Retorna URL RTSP validada da câmera
    */
-  getRtspUrl(camera) {
-    const user = camera.username || 'admin';
-    const pass = camera.password || 'admin';
-    // O stream principal padrão da Datavideo é /live/av0
-    return `rtsp://${user}:${pass}@${camera.ip}:554/live/av0`;
+  getRtspUrl(camera, quality = 'hd') {
+    const user = encodeURIComponent(camera.username || 'admin');
+    const pass = encodeURIComponent(camera.password || 'admin');
+    // Datavideo: /live/av0 é o Main Stream (1080p) e /live/av1 o Sub Stream (SD)
+    return `rtsp://${user}:${pass}@${camera.ip}:554/live/${quality === 'sd' ? 'av1' : 'av0'}`;
   }
 }
 

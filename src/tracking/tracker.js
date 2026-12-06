@@ -67,11 +67,8 @@ class CameraTracker {
   }
 
   _rtspUrl() {
-    const protocol = this.manager.cameraManager.getProtocol(this.camera.type);
-    let url = protocol.getRtspUrl(this.camera);
-    // Datavideo: o sub-stream (av1) é bem mais leve para analisar
-    if (this.camera.type === 'datavideo') url = url.replace('/live/av0', '/live/av1');
-    return url;
+    // O sub-stream é bem mais leve para analisar
+    return this.manager.cameraManager.getStreamUrl(this.camera, 'sd');
   }
 
   _spawnFfmpeg() {

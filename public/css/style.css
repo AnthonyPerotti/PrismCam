@@ -1522,3 +1522,67 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   accent-color: var(--accent-cyan);
 }
+
+/* Tipos de câmera e campos do cadastro */
+.cam-type-badge.visca {
+  background: rgba(255, 203, 87, 0.15);
+  color: var(--accent-gold);
+}
+
+.scan-item-badge.visca {
+  background: rgba(255, 203, 87, 0.15);
+  color: var(--accent-gold);
+}
+
+.scan-item-badge.onvif {
+  background: rgba(167, 139, 250, 0.15);
+  color: var(--accent-purple);
+}
+
+.advanced-fields {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+}
+
+.advanced-fields summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.advanced-fields[open] summary {
+  margin-bottom: 10px;
+}
+
+#cam-type-hint {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.4;
+}
+.cam-type-badge,
+.scan-item-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  background: rgba(0, 212, 255, 0.12);
+  color: var(--accent-cyan);
+}
+
+.cam-type-badge.onvif,
+.scan-item-badge.onvif {
+  background: rgba(167, 139, 250, 0.15);
+  color: var(--accent-purple);
+}
+
+.cam-type-badge.visca,
+.scan-item-badge.visca {
+  background: rgba(255, 203, 87, 0.15);
+  color: var(--accent-gold);
+}
