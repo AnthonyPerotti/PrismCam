@@ -2,9 +2,13 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const http = require('http');
+const { VERSION, DATA_DIR, IS_PACKAGED } = require('./paths');
+const settings = require('./settings');
 const { CameraManager } = require('./camera-manager');
 const { NetworkScanner } = require('./network-scanner');
 const StreamManager = require('./stream-manager');
+const { TrackingManager } = require('./tracking/tracker');
+const { Updater } = require('./updater');
 
 const app = express();
 const PORT = process.env.PORT || 3737;
@@ -18,10 +22,96 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 const cameraManager = new CameraManager();
 const networkScanner = new NetworkScanner();
 const streamManager = new StreamManager(cameraManager);
+const trackingManager = new TrackingManager(cameraManager);
+// Só atualiza sozinho quando ninguém está assistindo nenhuma câmera e o tracking está desligado
+const updater = new Updater(
+  () => streamManager.activeClientCount() === 0 && trackingManager.trackers.size === 0
+);
 
 // ============================================================
 // ROTAS DA API
 // ============================================================
+
+// --- Sistema ---
+
+app.get('/api/info', (req, res) => {
+  res.json({ name: 'PrismCam', version: VERSION, packaged: IS_PACKAGED, dataDir: DATA_DIR, port: PORT });
+});
+
+app.get('/api/settings', (req, res) => {
+  res.json(settings.get());
+});
+
+app.put('/api/settings', (req, res) => {
+  const body = req.body || {};
+  const patch = {};
+  if (body.updates) {
+    patch.updates = {};
+    if (typeof body.updates.autoCheck === 'boolean') patch.updates.autoCheck = body.updates.autoCheck;
+    if (typeof body.updates.autoInstall === 'boolean') patch.updates.autoInstall = body.updates.autoInstall;
+  }
+  if (body.tracking) {
+    const t = body.tracking;
+    const clamp = (v, min, max) => Math.min(max, Math.max(min, Number(v)));
+    patch.tracking = {};
+    if (t.deadzone !== undefined) patch.tracking.deadzone = clamp(t.deadzone, 0.02, 0.4);
+    if (t.maxSpeed !== undefined) patch.tracking.maxSpeed = Math.round(clamp(t.maxSpeed, 1, 24));
+    if (t.framingY !== undefined) patch.tracking.framingY = clamp(t.framingY, 0.1, 0.9);
+    if (t.minScore !== undefined) patch.tracking.minScore = clamp(t.minScore, 0.2, 0.9);
+  }
+  const updated = settings.update(patch);
+  trackingManager.applySettings();
+  res.json(updated);
+});
+
+// --- Atualizações ---
+
+app.get('/api/update', (req, res) => {
+  res.json(updater.status());
+});
+
+app.post('/api/update/check', async (req, res) => {
+  res.json(await updater.checkAndDownload());
+});
+
+app.post('/api/update/install', async (req, res) => {
+  try {
+    if (updater.state !== 'ready') await updater.download();
+    res.json({ message: 'Instalando atualização, o PrismCam vai reiniciar em instantes.' });
+    setTimeout(() => {
+      try {
+        updater.install();
+      } catch (err) {
+        console.error('[Updater]', err.message);
+      }
+    }, 300);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- Tracking automático de pessoa ---
+
+app.get('/api/tracking', (req, res) => {
+  res.json(trackingManager.statusAll());
+});
+
+app.get('/api/tracking/:id', (req, res) => {
+  res.json(trackingManager.status(req.params.id));
+});
+
+app.post('/api/tracking/:id/start', async (req, res) => {
+  try {
+    res.json(await trackingManager.start(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/tracking/:id/stop', (req, res) => {
+  trackingManager.stop(req.params.id);
+  res.json(trackingManager.status(req.params.id));
+});
 
 // --- Câmeras ---
 
@@ -52,6 +142,7 @@ app.post('/api/cameras', async (req, res) => {
 
 // Remover câmera
 app.delete('/api/cameras/:id', (req, res) => {
+  trackingManager.stop(req.params.id);
   const success = cameraManager.remove(req.params.id);
   if (success) {
     res.json({ message: 'Câmera removida' });
@@ -273,6 +364,13 @@ app.get('/api/network-interfaces', (req, res) => {
   res.json({ interfaces, defaultSubnet });
 });
 
+// --- Painel compacto para Docas Personalizadas do OBS ---
+// Uso no OBS: Docas > Docas de Navegador Personalizadas > URL http://localhost:3737/dock
+// Parâmetros opcionais: ?cam=<id> (abre já nessa câmera) e ?preview=0 (sem vídeo, mais leve)
+app.get('/dock', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'dock.html'));
+});
+
 // --- Servir o frontend (compatível com Express 4 e 5) ---
 app.use((req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
@@ -282,16 +380,20 @@ app.use((req, res) => {
 // INICIAR SERVIDOR
 // ============================================================
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log('');
-  console.log('  ╔═══════════════════════════════════════════╗');
-  console.log('  ║          🎥 PrismCam v1.0.0               ║');
-  console.log('  ║   Controle PTZ & Captura de Câmeras IP    ║');
-  console.log('  ╠═══════════════════════════════════════════╣');
-  console.log(`  ║  🌐 Painel:  http://localhost:${PORT}        ║`);
-  console.log(`  ║  📡 API:     http://localhost:${PORT}/api    ║`);
-  console.log('  ╚═══════════════════════════════════════════╝');
+  console.log(`  PrismCam v${VERSION} — Controle PTZ & Captura de Câmeras IP`);
+  console.log('  ---------------------------------------------------------');
+  console.log(`  Painel:     http://localhost:${PORT}`);
+  console.log(`  Dock OBS:   http://localhost:${PORT}/dock`);
+  console.log(`  API:        http://localhost:${PORT}/api`);
+  console.log(`  Dados:      ${DATA_DIR}`);
   console.log('');
+
+  updater.start();
+
+  // Depois de uma atualização automática não abre o navegador de novo
+  if (process.argv.includes('--no-browser') || process.argv.includes('--updated')) return;
 
   // Abrir no navegador automaticamente
   (async () => {
@@ -302,4 +404,31 @@ app.listen(PORT, () => {
       console.log(`  Abra o navegador em: http://localhost:${PORT}`);
     }
   })();
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n  [ERRO] A porta ${PORT} já está em uso. O PrismCam provavelmente já está aberto.`);
+    console.error(`  Abra http://localhost:${PORT} no navegador.\n`);
+    // Se já existe uma instância rodando, só abre o painel dela
+    import('open').then((m) => m.default(`http://localhost:${PORT}`)).catch(() => {});
+    setTimeout(() => process.exit(1), 1500);
+    return;
+  }
+  throw err;
+});
+
+// Encerramento limpo: para câmeras em movimento e processos FFmpeg
+function shutdown() {
+  trackingManager.stopAll();
+  streamManager.stopAll();
+  updater.stop();
+  setTimeout(() => process.exit(0), 300);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+// No Windows os processos FFmpeg filhos não morrem junto com o Node: encerra explicitamente
+process.on('exit', () => {
+  trackingManager.stopAll();
+  streamManager.stopAll();
 });

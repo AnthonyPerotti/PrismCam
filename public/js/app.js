@@ -14,7 +14,10 @@ const state = {
   scanInterval: null,
   currentScanId: null,
   activePanel: 'cameras',
-  previewQuality: localStorage.getItem('prismcam_quality') || 'hd'
+  previewQuality: localStorage.getItem('prismcam_quality') || 'hd',
+  tracking: {}, // cameraId -> status do tracking
+  settings: null,
+  update: null
 };
 
 // ============================================================
@@ -26,7 +29,22 @@ document.addEventListener('DOMContentLoaded', () => {
   fetchCameras();
   detectNetworkSubnet();
   initQualitySelector();
+  loadAppInfo();
+  loadSettings();
+  refreshUpdateStatus();
+  setInterval(pollTracking, 500);
+  setInterval(refreshUpdateStatus, 60000);
+  window.addEventListener('resize', drawTrackingOverlay);
 });
+
+async function loadAppInfo() {
+  try {
+    const res = await fetch('/api/info');
+    const info = await res.json();
+    const el = document.getElementById('app-version');
+    if (el) el.textContent = `v${info.version}`;
+  } catch (err) {}
+}
 
 function initQualitySelector() {
   const q = state.previewQuality || 'hd';
@@ -76,6 +94,8 @@ function switchPanel(panelId) {
     refreshPreview();
   } else if (panelId === 'obs') {
     updateObsPanel();
+  } else if (panelId === 'settings') {
+    refreshUpdateStatus();
   }
 }
 
@@ -850,6 +870,21 @@ function renderScanResults(found) {
 function updateObsPanel() {
   const origin = window.location.origin;
 
+  const dockAll = document.getElementById('url-dock-all');
+  if (dockAll) dockAll.value = `${origin}/dock`;
+  const dockContainer = document.getElementById('obs-dock-urls');
+  if (dockContainer) {
+    dockContainer.innerHTML = state.cameras.length === 0
+      ? '<p class="muted">Adicione câmeras para gerar as URLs do OBS</p>'
+      : state.cameras.map(cam => `
+        <div class="url-row">
+          <span class="cam-tag">${escapeHtml(cam.name)}:</span>
+          <input type="text" readonly value="${origin}/dock?cam=${cam.id}" class="input url-field" id="url-dock-${cam.id}">
+          <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('url-dock-${cam.id}')">Copiar</button>
+        </div>
+      `).join('');
+  }
+
   const browserContainer = document.getElementById('obs-browser-urls');
   const mjpegContainer = document.getElementById('obs-mjpeg-urls');
   const rtspContainer = document.getElementById('obs-rtsp-urls');
@@ -886,20 +921,22 @@ function updateObsPanel() {
     </div>
   `).join('');
 
-  rtspContainer.innerHTML = state.cameras.map(cam => {
-    const user = cam.username || 'admin';
-    const pass = cam.password || 'admin';
-    const rtspUrl = cam.type === 'datavideo' 
-      ? `rtsp://${user}:${pass}@${cam.ip}:554/live/av0` 
-      : `rtsp://${user}:${pass}@${cam.ip}:554/stream1`;
-    return `
-      <div class="url-row">
-        <span class="cam-tag">${escapeHtml(cam.name)}:</span>
-        <input type="text" readonly value="${rtspUrl}" class="input url-field" id="url-rtsp-${cam.id}">
-        <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('url-rtsp-${cam.id}')">Copiar</button>
-      </div>
-    `;
-  }).join('');
+  rtspContainer.innerHTML = state.cameras.map(cam => `
+    <div class="url-row">
+      <span class="cam-tag">${escapeHtml(cam.name)}:</span>
+      <input type="text" readonly value="Carregando..." class="input url-field" id="url-rtsp-${cam.id}">
+      <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('url-rtsp-${cam.id}')">Copiar</button>
+    </div>
+  `).join('');
+  // A lista de câmeras esconde a senha; a URL RTSP completa vem do servidor
+  state.cameras.forEach(async (cam) => {
+    try {
+      const res = await fetch(`/api/cameras/${cam.id}/stream-info`);
+      const info = await res.json();
+      const input = document.getElementById(`url-rtsp-${cam.id}`);
+      if (input && info.rtsp) input.value = info.rtsp;
+    } catch (err) {}
+  });
 
   snapshotContainer.innerHTML = state.cameras.map(cam => `
     <div class="url-row">
@@ -982,6 +1019,13 @@ function setupKeyboardShortcuts() {
       return;
     }
 
+    // --- Atalho TRACKING: tecla 'T' liga/desliga o tracking da câmera selecionada ---
+    if (key === 't' || code === 'KeyT') {
+      e.preventDefault();
+      toggleTracking();
+      return;
+    }
+
     // --- Atalho PRESETS 1 a 9: Teclas 1-9 (teclado numérico ou linha superior) ---
     let presetNum = null;
     if (key >= '1' && key <= '9') {
@@ -1046,6 +1090,253 @@ function setupKeyboardShortcuts() {
       ptzZoomStop();
     }
   });
+}
+
+// ============================================================
+// TRACKING AUTOMÁTICO DE PESSOA
+// ============================================================
+async function toggleTracking() {
+  const id = getActiveCameraId();
+  if (!id) return;
+  const isOn = !!state.tracking[id];
+  const btn = document.getElementById('btn-tracking');
+  const label = document.getElementById('btn-tracking-label');
+  if (btn) btn.disabled = true;
+  if (label && !isOn) label.textContent = 'Ligando...';
+
+  try {
+    const res = await fetch(`/api/tracking/${id}/${isOn ? 'stop' : 'start'}`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha no tracking');
+    addLog(isOn ? 'Tracking desligado' : 'Tracking ligado: seguindo a pessoa em cena', 'cmd');
+    showToast(isOn ? 'Tracking desligado' : 'Tracking ligado', 'info');
+    await pollTracking();
+  } catch (err) {
+    showToast('Tracking: ' + err.message, 'error');
+    addLog(`Erro no tracking: ${err.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+    renderTrackingState();
+  }
+}
+
+async function pollTracking() {
+  try {
+    const res = await fetch('/api/tracking');
+    if (!res.ok) return;
+    const data = await res.json();
+    const map = {};
+    (data.trackers || []).forEach(t => (map[t.cameraId] = t));
+    state.tracking = map;
+    renderTrackingState();
+  } catch (err) {}
+}
+
+function renderTrackingState() {
+  const st = state.tracking[state.selectedCameraId];
+  const btn = document.getElementById('btn-tracking');
+  const label = document.getElementById('btn-tracking-label');
+  const status = document.getElementById('tracking-status');
+  if (btn) btn.classList.toggle('active', !!st);
+  if (label) label.textContent = st ? 'Tracking ligado' : 'Tracking';
+  if (status) {
+    status.classList.toggle('error', !!(st && st.error));
+    if (!st) status.textContent = '';
+    else if (st.error) status.textContent = st.error;
+    else status.textContent = `${st.target ? 'Seguindo pessoa' : 'Procurando pessoa...'} · ${st.people.length} detectada(s) · ${st.fps} fps`;
+  }
+  drawTrackingOverlay();
+}
+
+function drawTrackingOverlay() {
+  const canvas = document.getElementById('tracking-overlay');
+  const img = document.getElementById('preview-image');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width;
+  canvas.height = rect.height;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const st = state.tracking[state.selectedCameraId];
+  if (!st || !img || img.classList.contains('hidden')) return;
+
+  // Área ocupada pelo vídeo dentro do quadro (object-fit: contain)
+  const vw = img.naturalWidth || 16;
+  const vh = img.naturalHeight || 9;
+  const scale = Math.min(rect.width / vw, rect.height / vh);
+  const w = vw * scale;
+  const h = vh * scale;
+  const ox = (rect.width - w) / 2;
+  const oy = (rect.height - h) / 2;
+
+  // Linha de enquadramento e zona morta
+  const s = state.settings ? state.settings.tracking : { deadzone: 0.1, framingY: 0.35 };
+  ctx.strokeStyle = 'rgba(0, 212, 255, 0.35)';
+  ctx.setLineDash([4, 4]);
+  ctx.strokeRect(ox + (0.5 - s.deadzone) * w, oy + (s.framingY - s.deadzone) * h, s.deadzone * 2 * w, s.deadzone * 2 * h);
+  ctx.setLineDash([]);
+
+  (st.people || []).forEach(p => {
+    const isTarget = st.target && Math.abs(p.x - st.target.x) < 1e-6 && Math.abs(p.y - st.target.y) < 1e-6;
+    ctx.strokeStyle = isTarget ? '#c850c0' : 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = isTarget ? 3 : 1;
+    ctx.strokeRect(ox + p.x * w, oy + p.y * h, p.w * w, p.h * h);
+    if (isTarget) {
+      ctx.fillStyle = '#c850c0';
+      ctx.font = '600 12px Inter, sans-serif';
+      ctx.fillText('ALVO', ox + p.x * w + 4, oy + p.y * h + 14);
+    }
+  });
+}
+
+// ============================================================
+// CONFIGURAÇÕES E ATUALIZAÇÕES
+// ============================================================
+async function loadSettings() {
+  try {
+    const res = await fetch('/api/settings');
+    state.settings = await res.json();
+    const s = state.settings;
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    const check = (id, v) => { const el = document.getElementById(id); if (el) el.checked = v; };
+    check('set-auto-check', s.updates.autoCheck);
+    check('set-auto-install', s.updates.autoInstall);
+    set('set-track-speed', s.tracking.maxSpeed);
+    set('set-track-deadzone', Math.round(s.tracking.deadzone * 100));
+    set('set-track-framing', Math.round(s.tracking.framingY * 100));
+    set('set-track-score', Math.round(s.tracking.minScore * 100));
+    updateTrackingSettingLabels();
+  } catch (err) {}
+}
+
+function updateTrackingSettingLabels() {
+  const val = (id) => document.getElementById(id)?.value;
+  const txt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  txt('set-track-speed-val', val('set-track-speed'));
+  txt('set-track-deadzone-val', `${val('set-track-deadzone')}%`);
+  txt('set-track-framing-val', `${val('set-track-framing')}%`);
+  txt('set-track-score-val', `${val('set-track-score')}%`);
+}
+
+let trackingSettingsTimer = null;
+function onTrackingSettingInput() {
+  updateTrackingSettingLabels();
+  clearTimeout(trackingSettingsTimer);
+  trackingSettingsTimer = setTimeout(async () => {
+    const num = (id) => parseInt(document.getElementById(id).value, 10);
+    await saveSettings({
+      tracking: {
+        maxSpeed: num('set-track-speed'),
+        deadzone: num('set-track-deadzone') / 100,
+        framingY: num('set-track-framing') / 100,
+        minScore: num('set-track-score') / 100
+      }
+    });
+  }, 400);
+}
+
+async function saveUpdateSettings() {
+  await saveSettings({
+    updates: {
+      autoCheck: document.getElementById('set-auto-check').checked,
+      autoInstall: document.getElementById('set-auto-install').checked
+    }
+  });
+  showToast('Preferências de atualização salvas', 'success');
+}
+
+async function saveSettings(patch) {
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    state.settings = await res.json();
+  } catch (err) {
+    showToast('Erro ao salvar configurações', 'error');
+  }
+}
+
+function renderUpdateStatus() {
+  const u = state.update;
+  if (!u) return;
+  const txt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  txt('upd-current', `v${u.current}`);
+  txt('upd-latest', u.latest ? `v${u.latest}` : '—');
+
+  const messages = {
+    checking: 'Verificando...',
+    downloading: `Baixando atualização... ${u.progress}%`,
+    ready: 'Atualização baixada. Ela será instalada automaticamente quando nenhuma câmera estiver em uso, ou clique em "Instalar e reiniciar".',
+    installing: 'Instalando... o PrismCam vai reiniciar.',
+    uptodate: 'Você está na versão mais recente.',
+    error: `Não foi possível verificar: ${u.error || 'erro desconhecido'}`
+  };
+  let msg = messages[u.state] || '';
+  if (u.state === 'idle' && u.available) msg = `Nova versão v${u.latest} disponível.`;
+  if (u.available && !u.canInstall) msg += ' (Rodando pelo código-fonte: atualize com git pull.)';
+  txt('upd-message', msg);
+
+  document.getElementById('upd-progress')?.classList.toggle('hidden', u.state !== 'downloading');
+  const fill = document.getElementById('upd-progress-fill');
+  if (fill) fill.style.width = `${u.progress}%`;
+  document.getElementById('btn-upd-install')?.classList.toggle('hidden', !(u.available && u.canInstall));
+  document.getElementById('update-banner')?.classList.toggle('hidden', !u.available);
+}
+
+async function refreshUpdateStatus() {
+  try {
+    const res = await fetch('/api/update');
+    state.update = await res.json();
+    renderUpdateStatus();
+    // Enquanto baixa, acompanha o progresso mais de perto
+    if (state.update.state === 'downloading' || state.update.state === 'checking') {
+      setTimeout(refreshUpdateStatus, 1000);
+    }
+  } catch (err) {}
+}
+
+async function checkForUpdates() {
+  const btn = document.getElementById('btn-upd-check');
+  if (btn) btn.disabled = true;
+  state.update = { ...(state.update || {}), state: 'checking' };
+  renderUpdateStatus();
+  try {
+    const res = await fetch('/api/update/check', { method: 'POST' });
+    state.update = await res.json();
+    renderUpdateStatus();
+  } catch (err) {
+    showToast('Erro ao verificar atualizações', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function installUpdate() {
+  const btn = document.getElementById('btn-upd-install');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/update/install', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    showToast(data.message, 'info');
+    // Recarrega a página quando o PrismCam voltar
+    const waitBack = setInterval(async () => {
+      try {
+        const r = await fetch('/api/info');
+        const info = await r.json();
+        if (state.update && info.version !== state.update.current) {
+          clearInterval(waitBack);
+          location.reload();
+        }
+      } catch (e) {}
+    }, 3000);
+  } catch (err) {
+    showToast('Erro ao instalar: ' + err.message, 'error');
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ============================================================

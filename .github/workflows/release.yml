@@ -1,0 +1,110 @@
+# Gera uma release nova a cada push na main.
+#
+# Versão: MAJOR.MINOR vêm do package.json e o PATCH é o número da execução deste workflow,
+# que só cresce e nunca se repete (1.0.1, 1.0.2, 1.0.3...). Para mudar de série, troque a
+# versão no package.json (ex: 1.1.0): as próximas releases saem como 1.1.<número>.
+#
+# Commits que só mexem em documentação não geram release. Para pular uma release de
+# propósito, coloque [skip ci] na mensagem do commit.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Calcular versão
+        id: version
+        shell: pwsh
+        run: |
+          $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $parts = $base.Split('.')
+          $version = "$($parts[0]).$($parts[1]).${{ github.run_number }}"
+          $tag = "v$version"
+          git rev-parse -q --verify "refs/tags/$tag" | Out-Null
+          $exists = $LASTEXITCODE -eq 0
+          # rev-parse sai com 1 quando a tag não existe; não é erro deste passo
+          $global:LASTEXITCODE = 0
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exists=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Versão: $version (tag já existe: $exists)"
+
+      - name: Instalar Inno Setup
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Instalar dependências
+        if: steps.version.outputs.exists == 'false'
+        run: npm ci --no-audit --no-fund
+
+      - name: Gerar executável e instalador
+        if: steps.version.outputs.exists == 'false'
+        run: node scripts/build.js --version ${{ steps.version.outputs.version }}
+
+      - name: Montar notas da release
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $prev = git describe --tags --abbrev=0 2>$null
+          $global:LASTEXITCODE = 0
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD" }
+          $log = git log $range --no-merges --pretty=format:"- %s" | Select-Object -First 50
+          $notes = @("## Mudanças", "") + $log + @("", "Instale com o **PrismCam-Setup** abaixo. Quem já tem o PrismCam instalado recebe esta versão automaticamente.")
+          $notes -join "`n" | Out-File -FilePath release-notes.md -Encoding utf8
+
+          # latest.json: lido pelo atualizador do PrismCam (versão, arquivo e SHA-256 do instalador)
+          $version = "${{ steps.version.outputs.version }}"
+          $file = "PrismCam-Setup-$version.exe"
+          $setup = Get-Item "dist/$file"
+          $manifest = [ordered]@{
+            version = $version
+            file    = $file
+            size    = $setup.Length
+            sha256  = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+            notes   = ($log -join "`n")
+            date    = (Get-Date).ToUniversalTime().ToString('o')
+          }
+          $manifest | ConvertTo-Json | Out-File -FilePath dist/latest.json -Encoding utf8NoBOM
+
+      - name: Publicar release
+        if: steps.version.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" `
+            "dist/PrismCam-Setup-${{ steps.version.outputs.version }}.exe" `
+            "dist/latest.json" `
+            --title "PrismCam ${{ steps.version.outputs.version }}" `
+            --notes-file release-notes.md `
+            --target "${{ github.sha }}"

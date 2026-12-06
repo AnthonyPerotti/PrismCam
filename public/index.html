@@ -30,7 +30,7 @@
         </svg>
         <div class="logo-text">
           <h1>PrismCam</h1>
-          <span class="version">v1.0.0</span>
+          <span class="version" id="app-version">v—</span>
         </div>
       </div>
     </div>
@@ -66,9 +66,21 @@
         </svg>
         <span>Integração OBS</span>
       </button>
+      <button class="nav-btn" data-panel="settings" id="nav-settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+          <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+          <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+          <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+        </svg>
+        <span>Configurações</span>
+      </button>
     </nav>
 
     <div class="sidebar-footer">
+      <div class="update-banner hidden" id="update-banner" onclick="switchPanel('settings')">
+        Nova versão disponível
+      </div>
       <div class="server-status">
         <span class="status-dot online"></span>
         <span>Servidor ativo</span>
@@ -131,6 +143,7 @@
             </div>
             <video id="preview-video" class="preview-video hidden" autoplay muted playsinline></video>
             <img id="preview-image" class="preview-image hidden" alt="Preview da câmera"/>
+            <canvas id="tracking-overlay" class="tracking-overlay"></canvas>
             <div class="live-stream-badge hidden" id="preview-live-badge">
               <span class="live-dot"></span> AO VIVO <span class="badge-quality" id="live-quality-tag">HD</span>
             </div>
@@ -151,7 +164,15 @@
               <button class="btn-quality active" id="btn-quality-hd" onclick="setPreviewQuality('hd')" title="Alta Resolução (1080p Main Stream)">HD</button>
               <button class="btn-quality" id="btn-quality-sd" onclick="setPreviewQuality('sd')" title="Resolução Reduzida (Sub Stream)">SD</button>
             </div>
+            <button class="btn btn-sm btn-ghost btn-tracking" id="btn-tracking" onclick="toggleTracking()" title="Seguir pessoa automaticamente (Atalho: T)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0113 0"/>
+                <path d="M2 8V4h4M22 8V4h-4M2 16v4h4M22 16v4h-4"/>
+              </svg>
+              <span id="btn-tracking-label">Tracking</span>
+            </button>
           </div>
+          <div class="tracking-status" id="tracking-status"></div>
         </div>
 
         <!-- Controles PTZ -->
@@ -309,6 +330,42 @@
       </div>
 
       <div class="obs-info">
+        <div class="info-card info-card-highlight">
+          <div class="info-card-header">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>
+            </svg>
+            <h3>Painel de Acesso Rápido (Doca do OBS)</h3>
+          </div>
+          <div class="info-card-body">
+            <p>Controle todas as câmeras sem sair do OBS: troca de câmera, direcional, zoom, presets e tracking em uma doca compacta.</p>
+
+            <div class="url-block">
+              <span class="url-label">URL da Doca (todas as câmeras)</span>
+              <div class="url-copy">
+                <div class="url-row">
+                  <input type="text" readonly class="input url-field" id="url-dock-all">
+                  <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('url-dock-all')">Copiar</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="url-block">
+              <span class="url-label">URL da Doca por câmera (abre direto nela)</span>
+              <div class="url-copy" id="obs-dock-urls">
+                <p class="muted">Adicione câmeras para ver as URLs aqui</p>
+              </div>
+            </div>
+
+            <ol class="obs-steps">
+              <li>No OBS, abra o menu <strong>Docas</strong> &rarr; <strong>Docas de Navegador Personalizadas...</strong></li>
+              <li>Em <strong>Nome da Doca</strong> digite <code>PrismCam</code> e cole a URL acima em <strong>URL</strong>.</li>
+              <li>Clique em <strong>Aplicar</strong>. A doca aparece e pode ser arrastada e encaixada onde quiser.</li>
+            </ol>
+            <small class="muted">Dica: adicione <code>?preview=0</code> no fim da URL para uma doca sem vídeo, mais leve. Segure um botão de preset por 1 segundo para gravar a posição atual nele.</small>
+          </div>
+        </div>
+
         <div class="info-card">
           <div class="info-card-header">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -412,6 +469,69 @@
               <pre><code>curl -X POST http://localhost:3737/api/ptz/{camera-id}/preset/goto \
   -H "Content-Type: application/json" \
   -d '{"preset": 1}'</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== PAINEL: CONFIGURAÇÕES ========== -->
+    <section class="panel" id="panel-settings">
+      <div class="panel-header">
+        <div>
+          <h2>Configurações</h2>
+          <p class="subtitle">Atualizações automáticas e ajustes do tracking</p>
+        </div>
+      </div>
+
+      <div class="obs-info">
+        <div class="info-card">
+          <div class="info-card-header">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12a9 9 0 11-3-6.7L21 8"/><polyline points="21 3 21 8 16 8"/>
+            </svg>
+            <h3>Atualizações</h3>
+          </div>
+          <div class="info-card-body">
+            <div class="update-status">
+              <div><span class="muted">Versão instalada:</span> <strong id="upd-current">—</strong></div>
+              <div><span class="muted">Última versão:</span> <strong id="upd-latest">—</strong></div>
+              <div id="upd-message" class="muted"></div>
+              <div class="progress-bar hidden" id="upd-progress"><div class="progress-fill" id="upd-progress-fill"></div></div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-sm btn-secondary" id="btn-upd-check" onclick="checkForUpdates()">Verificar agora</button>
+              <button class="btn btn-sm btn-primary hidden" id="btn-upd-install" onclick="installUpdate()">Instalar e reiniciar</button>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="set-auto-check" onchange="saveUpdateSettings()">
+              <span>Procurar atualizações automaticamente</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-auto-install" onchange="saveUpdateSettings()">
+              <span>Baixar e instalar sozinho (só quando nenhuma câmera estiver sendo usada)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="info-card">
+          <div class="info-card-header">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0113 0"/>
+            </svg>
+            <h3>Tracking de Pessoa</h3>
+          </div>
+          <div class="info-card-body">
+            <p class="muted" style="margin-bottom:12px;">A câmera segue automaticamente a pessoa em cena. Ligue pelo botão <strong>Tracking</strong> no Controle PTZ ou na doca do OBS.</p>
+            <div class="speed-controls">
+              <label>Velocidade máxima: <span id="set-track-speed-val">10</span></label>
+              <input type="range" id="set-track-speed" min="1" max="24" value="10" oninput="onTrackingSettingInput()">
+              <label>Zona morta (tolerância antes de mover): <span id="set-track-deadzone-val">10%</span></label>
+              <input type="range" id="set-track-deadzone" min="3" max="35" value="10" oninput="onTrackingSettingInput()">
+              <label>Altura do enquadramento do rosto: <span id="set-track-framing-val">35%</span></label>
+              <input type="range" id="set-track-framing" min="15" max="70" value="35" oninput="onTrackingSettingInput()">
+              <label>Confiança mínima da detecção: <span id="set-track-score-val">45%</span></label>
+              <input type="range" id="set-track-score" min="25" max="85" value="45" oninput="onTrackingSettingInput()">
             </div>
           </div>
         </div>

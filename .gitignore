@@ -46,3 +46,6 @@ scratch/
 test_*.jpg
 test_*.png
 *.bak
+
+# Modelo de deteccao (baixado por npm run fetch-models / no build)
+models/

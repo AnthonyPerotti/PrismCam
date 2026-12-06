@@ -1,10 +1,7 @@
-const { v4: uuidv4 } = require('crypto');
 const { DatavideoProtocol } = require('./protocols/datavideo');
 const { GenericONVIFProtocol } = require('./protocols/generic-onvif');
 const fs = require('fs');
-const path = require('path');
-
-const CONFIG_PATH = path.join(__dirname, '..', 'config.json');
+const { CONFIG_PATH } = require('./paths');
 
 class CameraManager {
   constructor() {

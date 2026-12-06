@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrismCam Dock</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <style>
+    :root {
+      --bg: #0a0b0f;
+      --panel: #12141a;
+      --btn: #1a1d26;
+      --btn-hover: #252838;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #e8eaf0;
+      --muted: #8b8fa6;
+      --cyan: #00d4ff;
+      --magenta: #c850c0;
+      --green: #34d399;
+      --red: #f87171;
+      --gold: #ffcb57;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { background: var(--bg); color: var(--text); font: 13px/1.3 'Segoe UI', -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
+    body { padding: 8px; display: flex; flex-direction: column; gap: 8px; min-height: 100vh; }
+    button { font: inherit; color: inherit; background: var(--btn); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; touch-action: none; }
+    button:hover { background: var(--btn-hover); }
+    button:active, button.pressed { background: var(--cyan); color: #000; border-color: var(--cyan); }
+
+    .cams { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+    .cam-tab { flex: 0 0 auto; padding: 6px 10px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .cam-tab.active { border-color: var(--cyan); box-shadow: inset 0 -2px 0 var(--cyan); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .dot.online { background: var(--green); }
+    .dot.error { background: var(--red); }
+    .dot.tracking { background: var(--magenta); box-shadow: 0 0 6px var(--magenta); }
+
+    .preview { position: relative; background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; border: 1px solid var(--border); }
+    .preview img, .preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .preview .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; text-align: center; padding: 8px; }
+    .preview.off { display: none; }
+
+    .row { display: flex; gap: 8px; align-items: stretch; }
+    .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; flex: 1 1 60%; }
+    .dpad button { aspect-ratio: 1; font-size: 18px; min-height: 34px; }
+    .dpad .home { color: var(--gold); }
+    .side { display: flex; flex-direction: column; gap: 4px; flex: 1 1 40%; }
+    .side button { flex: 1; font-size: 16px; min-height: 34px; }
+    .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+
+    .speed { display: flex; align-items: center; gap: 6px; }
+    .speed input { flex: 1; accent-color: var(--cyan); }
+    .speed span { width: 22px; text-align: right; color: var(--cyan); font-weight: 600; }
+
+    .presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+    .presets button { padding: 8px 0; font-weight: 600; }
+    .presets button.saving { background: var(--gold); color: #000; }
+
+    .track { display: flex; gap: 6px; align-items: center; }
+    .track button { flex: 1; padding: 8px; font-weight: 600; }
+    .track button.on { background: var(--magenta); border-color: var(--magenta); color: #fff; }
+    .track small { color: var(--muted); font-size: 11px; }
+
+    .footer { margin-top: auto; display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 11px; }
+    .footer a { color: var(--cyan); text-decoration: none; }
+    .toggle { background: none; border: none; color: var(--muted); padding: 2px 4px; font-size: 11px; }
+    .toggle:hover { background: none; color: var(--text); }
+    .toast { position: fixed; left: 8px; right: 8px; bottom: 8px; background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--cyan); padding: 8px 10px; border-radius: 6px; font-size: 12px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+    .toast.show { opacity: 1; }
+    .toast.error { border-left-color: var(--red); }
+    .empty { color: var(--muted); padding: 20px 8px; text-align: center; }
+    .empty a { color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <div class="cams" id="cams"></div>
+
+  <div id="controls">
+    <div class="preview" id="preview">
+      <img id="video" alt="">
+      <canvas id="overlay"></canvas>
+      <div class="msg" id="preview-msg">Carregando...</div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="dpad" id="dpad">
+      <button data-dir="upleft" title="Cima-esquerda">↖</button>
+      <button data-dir="up" title="Cima">↑</button>
+      <button data-dir="upright" title="Cima-direita">↗</button>
+      <button data-dir="left" title="Esquerda">←</button>
+      <button class="home" id="btn-home" title="Home">⌂</button>
+      <button data-dir="right" title="Direita">→</button>
+      <button data-dir="downleft" title="Baixo-esquerda">↙</button>
+      <button data-dir="down" title="Baixo">↓</button>
+      <button data-dir="downright" title="Baixo-direita">↘</button>
+    </div>
+    <div class="side">
+      <span class="label">Zoom</span>
+      <button data-zoom="zoomin" title="Aproximar">＋</button>
+      <button data-zoom="zoomout" title="Afastar">－</button>
+    </div>
+  </div>
+
+  <div class="speed">
+    <span class="label">Vel.</span>
+    <input type="range" id="speed" min="1" max="24" value="12">
+    <span id="speed-val">12</span>
+  </div>
+
+  <div>
+    <div class="label" style="margin-bottom:4px">Presets <small style="text-transform:none">(segure para salvar)</small></div>
+    <div class="presets" id="presets"></div>
+  </div>
+
+  <div class="track">
+    <button id="btn-track" title="Seguir pessoa automaticamente">Tracking: desligado</button>
+  </div>
+  <small id="track-info" style="color:var(--muted);font-size:11px;min-height:14px"></small>
+
+  <div class="footer">
+    <button class="toggle" id="btn-preview-toggle">Ocultar vídeo</button>
+    <a href="/" target="_blank" rel="noreferrer" id="version">PrismCam</a>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const state = {
+      cameras: [],
+      camId: params.get('cam') || localStorage.getItem('prismcam_dock_cam'),
+      preview: params.get('preview') !== '0' && localStorage.getItem('prismcam_dock_preview') !== '0',
+      tracking: {},
+      speed: parseInt(localStorage.getItem('prismcam_dock_speed') || '12', 10)
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function toast(msg, isError) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.className = 'toast show' + (isError ? ' error' : '');
+      clearTimeout(toast.timer);
+      toast.timer = setTimeout(() => (t.className = 'toast'), 2500);
+    }
+
+    async function api(path, body) {
+      const res = await fetch(path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // ---------- Câmeras ----------
+    async function loadCameras() {
+      try {
+        const data = await api('/api/cameras');
+        state.cameras = data.cameras || [];
+      } catch (err) {
+        toast('Servidor PrismCam indisponível', true);
+        return;
+      }
+      if (!state.cameras.some((c) => c.id === state.camId)) {
+        state.camId = state.cameras[0] ? state.cameras[0].id : null;
+      }
+      renderCams();
+      selectCamera(state.camId);
+    }
+
+    function renderCams() {
+      const el = $('cams');
+      if (state.cameras.length === 0) {
+        el.innerHTML = '<div class="empty">Nenhuma câmera. <a href="/" target="_blank">Abra o painel</a> para adicionar.</div>';
+        return;
+      }
+      el.innerHTML = state.cameras.map((c) => {
+        const tracking = state.tracking[c.id];
+        const cls = tracking ? 'tracking' : c.status === 'conectado' ? 'online' : c.status === 'erro' ? 'error' : '';
+        return `<button class="cam-tab ${c.id === state.camId ? 'active' : ''}" data-id="${c.id}" title="${escapeHtml(c.ip)}">
+          <span class="dot ${cls}"></span>${escapeHtml(c.name)}</button>`;
+      }).join('');
+      el.querySelectorAll('.cam-tab').forEach((b) => (b.onclick = () => selectCamera(b.dataset.id)));
+    }
+
+    function selectCamera(id) {
+      state.camId = id;
+      if (id) localStorage.setItem('prismcam_dock_cam', id);
+      renderCams();
+      updatePreview();
+      updateTrackButton();
+    }
+
+    // ---------- Preview ----------
+    function updatePreview() {
+      const box = $('preview');
+      const img = $('video');
+      box.classList.toggle('off', !state.preview);
+      $('btn-preview-toggle').textContent = state.preview ? 'Ocultar vídeo' : 'Mostrar vídeo';
+      img.removeAttribute('src');
+      if (!state.preview || !state.camId) {
+        $('preview-msg').textContent = state.camId ? '' : 'Sem câmera';
+        return;
+      }
+      $('preview-msg').textContent = 'Conectando...';
+      img.onload = () => ($('preview-msg').textContent = '');
+      img.onerror = () => {
+        $('preview-msg').textContent = 'Sem vídeo — tentando de novo...';
+        setTimeout(() => state.preview && updatePreview(), 3000);
+      };
+      img.src = `/api/cameras/${state.camId}/mjpeg?quality=sd&t=${Date.now()}`;
+    }
+
+    $('btn-preview-toggle').onclick = () => {
+      state.preview = !state.preview;
+      localStorage.setItem('prismcam_dock_preview', state.preview ? '1' : '0');
+      updatePreview();
+    };
+
+    // ---------- PTZ (segurar para mover) ----------
+    function holdButton(btn, onStart, onEnd) {
+      let active = false;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        btn.setPointerCapture(e.pointerId);
+        active = true;
+        btn.classList.add('pressed');
+        onStart();
+      });
+      const end = () => {
+        if (!active) return;
+        active = false;
+        btn.classList.remove('pressed');
+        onEnd();
+      };
+      btn.addEventListener('pointerup', end);
+      btn.addEventListener('pointercancel', end);
+      btn.addEventListener('lostpointercapture', end);
+    }
+
+    function cam() {
+      if (!state.camId) toast('Selecione uma câmera', true);
+      return state.camId;
+    }
+
+    document.querySelectorAll('[data-dir]').forEach((btn) => {
+      holdButton(btn,
+        () => cam() && api(`/api/ptz/${state.camId}/move`, { direction: btn.dataset.dir, panSpeed: state.speed, tiltSpeed: state.speed }).catch((e) => toast(e.message, true)),
+        () => state.camId && api(`/api/ptz/${state.camId}/stop`, {}).catch(() => {})
+      );
+    });
+
+    document.querySelectorAll('[data-zoom]').forEach((btn) => {
+      holdButton(btn,
+        () => cam() && api(`/api/ptz/${state.camId}/zoom`, { action: btn.dataset.zoom, speed: Math.max(1, Math.round(state.speed / 3.4)) }).catch((e) => toast(e.message, true)),
+        () => state.camId && api(`/api/ptz/${state.camId}/zoom`, { action: 'stop' }).catch(() => {})
+      );
+    });
+
+    $('btn-home').onclick = () => cam() && api(`/api/ptz/${state.camId}/home`, {}).then(() => toast('Home')).catch((e) => toast(e.message, true));
+
+    const speedInput = $('speed');
+    speedInput.value = state.speed;
+    $('speed-val').textContent = state.speed;
+    speedInput.oninput = () => {
+      state.speed = parseInt(speedInput.value, 10);
+      $('speed-val').textContent = state.speed;
+      localStorage.setItem('prismcam_dock_speed', state.speed);
+    };
+
+    // ---------- Presets: clique chama, segurar 0,8s salva ----------
+    const presetsEl = $('presets');
+    for (let n = 1; n <= 10; n++) {
+      const b = document.createElement('button');
+      b.textContent = n;
+      b.title = `Preset ${n} (segure para salvar)`;
+      let timer = null;
+      let saved = false;
+      b.addEventListener('pointerdown', () => {
+        saved = false;
+        b.classList.add('saving-wait');
+        timer = setTimeout(async () => {
+          saved = true;
+          b.classList.add('saving');
+          if (!cam()) return;
+          try {
+            await api(`/api/ptz/${state.camId}/preset/set`, { preset: n });
+            toast(`Preset ${n} salvo`);
+          } catch (e) {
+            toast(e.message, true);
+          }
+          setTimeout(() => b.classList.remove('saving'), 600);
+        }, 800);
+      });
+      const cancel = () => clearTimeout(timer);
+      b.addEventListener('pointerleave', cancel);
+      b.addEventListener('pointercancel', cancel);
+      b.addEventListener('pointerup', () => {
+        clearTimeout(timer);
+        if (saved || !cam()) return;
+        api(`/api/ptz/${state.camId}/preset/goto`, { preset: n }).then(() => toast(`Preset ${n}`)).catch((e) => toast(e.message, true));
+      });
+      presetsEl.appendChild(b);
+    }
+
+    // ---------- Tracking ----------
+    function updateTrackButton() {
+      const st = state.tracking[state.camId];
+      const btn = $('btn-track');
+      btn.classList.toggle('on', !!st);
+      btn.textContent = st ? 'Tracking: ligado' : 'Tracking: desligado';
+      const info = $('track-info');
+      if (!st) info.textContent = '';
+      else if (st.error) info.textContent = st.error;
+      else info.textContent = `${st.target ? 'Seguindo pessoa' : 'Procurando pessoa...'} · ${st.fps} fps`;
+      drawOverlay(st);
+    }
+
+    function drawOverlay(st) {
+      const canvas = $('overlay');
+      const img = $('video');
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width;
+      canvas.height = rect.height;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!st || !state.preview) return;
+
+      // Área real do vídeo dentro do quadro (object-fit: contain)
+      const vw = img.naturalWidth || 16, vh = img.naturalHeight || 9;
+      const scale = Math.min(rect.width / vw, rect.height / vh);
+      const w = vw * scale, h = vh * scale;
+      const ox = (rect.width - w) / 2, oy = (rect.height - h) / 2;
+
+      for (const p of st.people || []) {
+        const isTarget = st.target && Math.abs(p.x - st.target.x) < 1e-6 && Math.abs(p.y - st.target.y) < 1e-6;
+        ctx.strokeStyle = isTarget ? '#c850c0' : 'rgba(255,255,255,0.4)';
+        ctx.lineWidth = isTarget ? 2 : 1;
+        ctx.strokeRect(ox + p.x * w, oy + p.y * h, p.w * w, p.h * h);
+      }
+    }
+
+    $('btn-track').onclick = async () => {
+      if (!cam()) return;
+      const on = !!state.tracking[state.camId];
+      const btn = $('btn-track');
+      btn.disabled = true;
+      if (!on) btn.textContent = 'Ligando...';
+      try {
+        await api(`/api/tracking/${state.camId}/${on ? 'stop' : 'start'}`, {});
+        await pollTracking();
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        updateTrackButton();
+      }
+    };
+
+    async function pollTracking() {
+      try {
+        const data = await api('/api/tracking');
+        const map = {};
+        for (const t of data.trackers || []) map[t.cameraId] = t;
+        const changed = Object.keys(map).join() !== Object.keys(state.tracking).join();
+        state.tracking = map;
+        if (changed) renderCams();
+        updateTrackButton();
+      } catch (e) {}
+    }
+
+    // ---------- Inicialização ----------
+    api('/api/info').then((i) => ($('version').textContent = `PrismCam v${i.version}`)).catch(() => {});
+    loadCameras();
+    setInterval(pollTracking, 500);
+    // Recarrega a lista de câmeras de tempos em tempos (para refletir mudanças feitas no painel)
+    setInterval(async () => {
+      try {
+        const data = await api('/api/cameras');
+        const ids = (data.cameras || []).map((c) => c.id + c.name + c.status).join();
+        if (ids !== state.cameras.map((c) => c.id + c.name + c.status).join()) {
+          state.cameras = data.cameras || [];
+          if (!state.cameras.some((c) => c.id === state.camId)) selectCamera(state.cameras[0] ? state.cameras[0].id : null);
+          else renderCams();
+        }
+      } catch (e) {}
+    }, 10000);
+    window.addEventListener('resize', () => drawOverlay(state.tracking[state.camId]));
+  </script>
+</body>
+</html>

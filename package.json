@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node src/server.js",
-    "test": "node test/test-server.js"
+    "test": "node test/test-server.js",
+    "fetch-models": "node scripts/fetch-models.js",
+    "build": "node scripts/build.js"
   },
   "keywords": [
     "ptz",
@@ -22,9 +24,17 @@
   "license": "CC-BY-NC-4.0",
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@tensorflow/tfjs-backend-cpu": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
+    "@tensorflow/tfjs-converter": "^4.22.0",
+    "@tensorflow/tfjs-core": "^4.22.0",
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "node-fetch": "^2.7.0",
     "open": "^8.4.2"
+  },
+  "devDependencies": {
+    "postject": "^1.0.0-alpha.6",
+    "rcedit": "^4.0.1"
   }
 }
